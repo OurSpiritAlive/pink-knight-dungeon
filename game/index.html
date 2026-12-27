@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>粉裙骑士 · 深渊药房</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#171321;color:#fff7ea;font-family:system-ui,"PingFang SC","Microsoft YaHei",sans-serif;display:flex;flex-direction:column;align-items:center;min-height:100vh}
+header{width:min(1060px,96vw);display:flex;justify-content:space-between;align-items:end;padding:14px 4px 8px}
+h1{font-size:24px;margin:0;letter-spacing:.04em}h1 span{color:#ffb7d5}.sub{opacity:.75;font-size:13px}
+#wrap{position:relative;width:min(1060px,96vw)}canvas{width:100%;height:auto;display:block;border:3px solid #4a3566;border-radius:16px;background:#241a38;box-shadow:0 18px 50px #0008}
+#bar{width:min(1060px,96vw);display:flex;gap:14px;flex-wrap:wrap;padding:10px 4px;font-size:13px;opacity:.92}
+kbd{background:#35264f;border:1px solid #6b528f;border-bottom-width:3px;border-radius:5px;padding:1px 6px}
+button{background:#ff8fbf;border:0;border-radius:999px;padding:7px 16px;font-weight:700;cursor:pointer;color:#43152a}
+</style></head><body>
+<header><div><h1>粉裙骑士 <span>· 深渊药房</span></h1><div class="sub">穿着粉色波点裙的小骑士，深入地下药房，收集药草、击败守卫、找到向下的楼梯。</div></div>
+<button id="restart">重新开始</button></header>
+<div id="wrap"><canvas id="c" width="1060" height="620"></canvas></div>
+<div id="bar"><span><kbd>W A S D</kbd> 移动</span><span><kbd>空格</kbd>/<kbd>J</kbd> 挥剑</span><span><kbd>Shift</kbd> 冲刺</span><span><kbd>Q</kbd> 喝药水</span><span><kbd>M</kbd> 声音开/关</span><span>踩到楼梯进入下一层 · 每 3 层有一位守卫长</span></div>
+<script>
+"use strict";
+const QS=new URLSearchParams(location.search);
+if(QS.has('seed')){let sd=parseInt(QS.get('seed'))||1;Math.random=()=>{sd|=0;sd=sd+0x6D2B79F5|0;let t=Math.imul(sd^sd>>>15,1|sd);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};}
+const cv=document.getElementById('c'),x=cv.getContext('2d'),W=1060,H=620,T=44;
+const keys={},mouse={x:W/2,y:H/2,down:false};
+let floor=1,gold=0,kills=0,shake=0,muted=false,over=false,won=false,msg='',msgT=0,last=0,particles=[],floats=[];
+let grid=[],rooms=[],monsters=[],loots=[],stairs=null,seen=new Set();
+const P={x:0,y:0,vx:0,vy:0,r:15,hp:100,maxhp:100,mp:50,lv:1,xp:0,pot:3,herb:0,key:0,face:1,atk:0,cd:0,dash:0,inv:0,walk:0};
+let AC=null;function beep(f,d=.08,type='sine',g=.05){if(muted)return;try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();const o=AC.createOscillator(),a=AC.createGain();o.type=type;o.frequency.value=f;a.gain.setValueAtTime(g,AC.currentTime);a.gain.exponentialRampToValueAtTime(.001,AC.currentTime+d);o.connect(a).connect(AC.destination);o.start();o.stop(AC.currentTime+d)}catch(e){}}
+const rnd=(a,b)=>a+Math.random()*(b-a),ir=(a,b)=>Math.floor(rnd(a,b+1)),dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+function gen(){
+ grid=Array.from({length:14},()=>Array(24).fill(1));rooms=[];monsters=[];loots=[];seen.clear();
+ let cx=2,cy=7;for(let i=0;i<7;i++){const w=ir(4,6),h=ir(3,5),rx=Math.max(1,Math.min(23-w,cx-ir(0,2))),ry=Math.max(1,Math.min(13-h,cy-ir(1,2)));
+  rooms.push({x:rx,y:ry,w,h});for(let j=ry;j<ry+h;j++)for(let k=rx;k<rx+w;k++)grid[j][k]=0;
+  if(i>0){let px=rooms[i-1].x+2,py=rooms[i-1].y+2,qx=rx+2,qy=ry+2;while(px!==qx){grid[py][px]=0;px+=Math.sign(qx-px)}while(py!==qy){grid[py][px]=0;py+=Math.sign(qy-py)}}
+  cx=rx+w+ir(1,3);cy=ry+ir(0,h-1);if(cx>20)cx=ir(2,6);}
+ const s=rooms[0];P.x=(s.x+2)*T;P.y=(s.y+2)*T;
+ const e=rooms[rooms.length-1];stairs={x:(e.x+e.w-2)*T+T/2,y:(e.y+1)*T+T/2};
+ const kinds=[{n:'史莱姆',c:'#7ee08a',hp:26,sp:55,dmg:7,r:15},{n:'小蝙蝠',c:'#b79cff',hp:18,sp:95,dmg:6,r:12},{n:'骷髅守卫',c:'#f2ead8',hp:44,sp:62,dmg:11,r:16},{n:'毒蘑菇',c:'#ff9d76',hp:34,sp:42,dmg:9,r:15}];
+ rooms.slice(1).forEach((r,i)=>{const n=ir(2,3)+(floor>2?1:0);for(let j=0;j<n;j++){const k=kinds[ir(0,Math.min(3,1+floor))];
+   monsters.push({x:(r.x+ir(0,r.w-1))*T+T/2,y:(r.y+ir(0,r.h-1))*T+T/2,hp:k.hp+floor*6,maxhp:k.hp+floor*6,sp:k.sp+rnd(-8,14),dmg:k.dmg+floor,r:k.r,c:k.c,n:k.n,t:rnd(0,9),hit:0,boss:false});}
+  loots.push({x:(r.x+ir(0,r.w-1))*T+T/2,y:(r.y+ir(0,r.h-1))*T+T/2,kind:['gold','herb','potion','gem'][ir(0,3)],t:rnd(0,9)});});
+ if(floor%3===0)monsters.push({x:stairs.x-70,y:stairs.y+50,hp:220+floor*30,maxhp:220+floor*30,sp:58,dmg:18+floor,r:26,c:'#ff6b9d',n:'药房守卫长',t:0,hit:0,boss:true});
+ say('第 '+floor+' 层 · 找到楼梯，活着下去');}
+function say(s){msg=s;msgT=3}
+function solid(px,py){const gx=Math.floor(px/T),gy=Math.floor(py/T);return gy<0||gx<0||gy>=14||gx>=24||grid[gy][gx]===1}
+function move(o,dx,dy){if(!solid(o.x+dx+Math.sign(dx)*o.r,o.y-o.r*.6)&&!solid(o.x+dx+Math.sign(dx)*o.r,o.y+o.r*.6))o.x+=dx;
+ if(!solid(o.x-o.r*.6,o.y+dy+Math.sign(dy)*o.r)&&!solid(o.x+o.r*.6,o.y+dy+Math.sign(dy)*o.r))o.y+=dy;}
+function burst(px,py,c,n=12){for(let i=0;i<n;i++)particles.push({x:px,y:py,vx:rnd(-130,130),vy:rnd(-160,40),life:rnd(.3,.8),c,r:rnd(2,5)})}
+function float(px,py,s,c='#fff'){floats.push({x:px,y:py,s,c,life:1})}
+function attack(){if(P.cd>0||over)return;P.cd=.34;P.atk=.18;beep(660,.07,'triangle',.04);
+ monsters.forEach(m=>{const d=dist(P,m);if(d<86+m.r){const dmg=ir(16,26)+P.lv*3;m.hp-=dmg;m.hit=.15;float(m.x,m.y-m.r-8,'-'+dmg,'#ffd166');burst(m.x,m.y,m.c,7);
+  const a=Math.atan2(m.y-P.y,m.x-P.x);move(m,Math.cos(a)*22,Math.sin(a)*22);
+  if(m.hp<=0&&!m.dead){m.dead=true;kills++;P.xp+=m.boss?80:18;gold+=ir(3,m.boss?60:14);burst(m.x,m.y,'#ffd166',m.boss?42:18);beep(m.boss?220:880,.18,'square',.04);
+   if(Math.random()<.45)loots.push({x:m.x,y:m.y,kind:['gold','herb','potion'][ir(0,2)],t:0});
+   if(P.xp>=P.lv*60){P.xp-=P.lv*60;P.lv++;P.maxhp+=14;P.hp=Math.min(P.maxhp,P.hp+35);say('升级！现在 '+P.lv+' 级');burst(P.x,P.y,'#ffb7d5',30)}}}});
+ monsters=monsters.filter(m=>!m.dead);}
+function update(dt){if(msgT>0)msgT-=dt;shake=Math.max(0,shake-dt*22);
+ particles.forEach(p=>{p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=260*dt;p.life-=dt});particles=particles.filter(p=>p.life>0);
+ floats.forEach(f=>{f.y-=34*dt;f.life-=dt});floats=floats.filter(f=>f.life>0);
+ if(over)return;
+ let dx=(keys.d||keys.arrowright?1:0)-(keys.a||keys.arrowleft?1:0),dy=(keys.s||keys.arrowdown?1:0)-(keys.w||keys.arrowup?1:0);
+ const L=Math.hypot(dx,dy)||1,sp=(keys.shift&&P.dash<=0?430:225);if(keys.shift&&P.dash<=0&&(dx||dy)){P.dash=1.1;burst(P.x,P.y,'#ffb7d5',10);beep(990,.08)}
+ if(dx)P.face=Math.sign(dx);if(dx||dy)P.walk+=dt*11;move(P,dx/L*sp*dt,dy/L*sp*dt);
+ P.cd-=dt;P.atk-=dt;P.dash-=dt;P.inv-=dt;P.mp=Math.min(50,P.mp+dt*5);
+ const gx=Math.floor(P.x/T),gy=Math.floor(P.y/T);for(let j=gy-3;j<=gy+3;j++)for(let i=gx-4;i<=gx+4;i++)if(j>=0&&i>=0&&j<14&&i<24)seen.add(i+','+j);
+ monsters.forEach(m=>{m.t+=dt;m.hit-=dt;const d=dist(P,m);
+  if(d<300&&d>m.r+P.r-2){const a=Math.atan2(P.y-m.y,P.x-m.x)+Math.sin(m.t*3)*.25;move(m,Math.cos(a)*m.sp*dt,Math.sin(a)*m.sp*dt)}
+  if(d<m.r+P.r&&P.inv<=0){P.hp-=m.dmg;P.inv=.8;shake=7;float(P.x,P.y-30,'-'+m.dmg,'#ff8fa3');beep(150,.15,'sawtooth',.05);burst(P.x,P.y,'#ff8fa3',10);
+   if(P.hp<=0){P.hp=0;over=true;say('倒在了第 '+floor+' 层 · 点重新开始再来')}}});
+ loots=loots.filter(l=>{l.t+=dt;if(dist(P,l)<34){if(l.kind==='gold'){const g=ir(6,20);gold+=g;float(l.x,l.y,'+'+g+' 金币','#ffd166')}
+   if(l.kind==='herb'){P.herb++;float(l.x,l.y,'+1 药草','#8ce99a')}if(l.kind==='potion'){P.pot++;float(l.x,l.y,'+1 药水','#ff8fbf')}
+   if(l.kind==='gem'){gold+=35;float(l.x,l.y,'宝石 +35','#9be7ff')}beep(1180,.09);burst(l.x,l.y,'#fff3bf',8);return false}return true});
+ if(stairs&&dist(P,stairs)<34){floor++;P.hp=Math.min(P.maxhp,P.hp+18);beep(523,.12);setTimeout(()=>beep(784,.14),90);gen();}}
+function rr(px,py,w,h,r){x.beginPath();x.roundRect(px,py,w,h,r)}
+function draw(){x.save();if(shake)x.translate(rnd(-shake,shake),rnd(-shake,shake));
+ x.fillStyle='#171321';x.fillRect(-10,-10,W+20,H+20);
+ for(let j=0;j<14;j++)for(let i=0;i<24;i++){const px=i*T,py=j*T+34;if(grid[j][i]){x.fillStyle=(i+j)%2?'#3b2a57':'#433061';x.fillRect(px,py,T,T);
+   x.fillStyle='#5b437f';x.fillRect(px,py,T,7);}else{x.fillStyle=(i+j)%2?'#2a1f42':'#2f2349';x.fillRect(px,py,T,T);
+   x.strokeStyle='#ffffff10';x.strokeRect(px+.5,py+.5,T-1,T-1);}}
+ // torches
+ rooms.forEach(r=>{[ [r.x,r.y],[r.x+r.w-1,r.y] ].forEach(([i,j])=>{const px=i*T+T/2,py=j*T+48,g=x.createRadialGradient(px,py,2,px,py,72);
+  g.addColorStop(0,'rgba(255,190,90,.5)');g.addColorStop(1,'rgba(255,190,90,0)');x.fillStyle=g;x.beginPath();x.arc(px,py,72,0,7);x.fill();
+  x.fillStyle='#ffb84d';x.beginPath();x.arc(px,py,5+Math.sin(Date.now()/90+i)*1.4,0,7);x.fill();});});
+ if(stairs){const s=stairs;x.fillStyle='#120d20';rr(s.x-24,s.y-8,48,42,6);x.fill();for(let i=0;i<4;i++){x.fillStyle=['#8d7bb5','#75639c','#5f4f83','#4a3d68'][i];x.fillRect(s.x-22+i*3,s.y-4+i*9,44-i*6,7)}
+  x.fillStyle='#ffe8a3';x.font='bold 13px system-ui';x.textAlign='center';x.fillText('▼ 楼梯',s.x,s.y-16);}
+ loots.forEach(l=>{const bob=Math.sin(l.t*4)*3;x.save();x.translate(l.x,l.y+34+bob);
+  x.shadowColor='#ffd166';x.shadowBlur=14;
+  if(l.kind==='gold'){x.fillStyle='#ffd166';x.beginPath();x.arc(0,0,9,0,7);x.fill();x.fillStyle='#b8860b';x.font='bold 11px system-ui';x.textAlign='center';x.fillText('金',0,4)}
+  if(l.kind==='herb'){x.strokeStyle='#69db7c';x.lineWidth=3;for(let a=-1;a<2;a++){x.beginPath();x.moveTo(0,9);x.quadraticCurveTo(a*9,0,a*11,-11);x.stroke()}}
+  if(l.kind==='potion'){x.fillStyle='#ff5d8f';rr(-7,-4,14,15,6);x.fill();x.fillStyle='#ffe3ec';x.fillRect(-3,-11,6,7)}
+  if(l.kind==='gem'){x.fillStyle='#74c0fc';x.beginPath();x.moveTo(0,-12);x.lineTo(10,0);x.lineTo(0,13);x.lineTo(-10,0);x.closePath();x.fill()}
+  x.restore();});
+ monsters.forEach(m=>{x.save();x.translate(m.x,m.y+34+Math.sin(m.t*5)*2);
+  x.fillStyle='#0007';x.beginPath();x.ellipse(0,m.r*.85,m.r,m.r*.32,0,0,7);x.fill();
+  x.fillStyle=m.hit>0?'#ffffff':m.c;
+  if(m.n.includes('蝙蝠')){x.beginPath();x.ellipse(-m.r,0,m.r,7,-.5,0,7);x.ellipse(m.r,0,m.r,7,.5,0,7);x.fill()}
+  x.beginPath();x.arc(0,0,m.r,0,7);x.fill();
+  x.fillStyle='#241a38';x.beginPath();x.arc(-m.r*.35,-3,3,0,7);x.arc(m.r*.35,-3,3,0,7);x.fill();
+  x.strokeStyle='#241a38';x.lineWidth=2;x.beginPath();x.arc(0,3,m.r*.42,.15*Math.PI,.85*Math.PI);x.stroke();
+  if(m.boss){x.fillStyle='#ffd166';x.beginPath();x.moveTo(-14,-m.r);x.lineTo(-7,-m.r-13);x.lineTo(0,-m.r-3);x.lineTo(8,-m.r-14);x.lineTo(15,-m.r);x.closePath();x.fill()}
+  x.fillStyle='#0009';x.fillRect(-m.r,-m.r-13,m.r*2,5);x.fillStyle='#ff6b9d';x.fillRect(-m.r,-m.r-13,m.r*2*Math.max(0,m.hp/m.maxhp),5);
+  x.fillStyle='#fff';x.font='11px system-ui';x.textAlign='center';x.fillText(m.n,0,m.r+15);x.restore();});
+ // heroine: cream character in pink polka-dot dress
+ x.save();x.translate(P.x,P.y+34+Math.abs(Math.sin(P.walk))*2);x.scale(P.face,1);
+ x.fillStyle='#0007';x.beginPath();x.ellipse(0,20,17,6,0,0,7);x.fill();
+ if(P.inv>0&&Math.floor(Date.now()/70)%2)x.globalAlpha=.45;
+ x.fillStyle='#fff3d6';x.beginPath();x.arc(0,-16,13,0,7);x.fill();               // head
+ x.fillStyle='#3b2a2a';x.beginPath();x.arc(-4,-18,2.2,0,7);x.arc(5,-18,2.2,0,7);x.fill();
+ x.strokeStyle='#c96f8a';x.lineWidth=2;x.beginPath();x.arc(1,-12,4,.1*Math.PI,.9*Math.PI);x.stroke();
+ x.fillStyle='#ffb7d5';x.beginPath();x.moveTo(-8,-4);x.lineTo(9,-4);x.lineTo(19,19);x.lineTo(-19,19);x.closePath();x.fill(); // dress
+ x.fillStyle='#fff';[[-9,8],[2,13],[10,5],[-2,2]].forEach(([a,b])=>{x.beginPath();x.arc(a,b,2.4,0,7);x.fill()});
+ x.fillStyle='#fff7ea';x.fillRect(-19,17,38,5);                                     // fluffy hem
+ x.fillStyle='#ff8fbf';x.beginPath();x.moveTo(0,1);x.lineTo(-9,-4);x.lineTo(-9,6);x.closePath();x.moveTo(0,1);x.lineTo(10,-4);x.lineTo(10,6);x.closePath();x.fill(); // bow
+ x.strokeStyle='#fff3d6';x.lineWidth=6;x.lineCap='round';x.beginPath();x.moveTo(9,-2);x.lineTo(19,6);x.stroke();
+ const sw=P.atk>0?-1.5+ (0.18-P.atk)*9:.55;x.save();x.translate(19,6);x.rotate(sw);
+ x.strokeStyle='#e7f5ff';x.lineWidth=4;x.beginPath();x.moveTo(0,0);x.lineTo(30,-8);x.stroke();
+ x.strokeStyle='#ffd166';x.lineWidth=4;x.beginPath();x.moveTo(-3,4);x.lineTo(4,-3);x.stroke();x.restore();
+ if(P.atk>0){x.strokeStyle='rgba(255,183,213,.75)';x.lineWidth=7;x.beginPath();x.arc(8,0,58,-.9,.7);x.stroke()}
+ x.restore();
+ particles.forEach(p=>{x.globalAlpha=Math.max(0,p.life);x.fillStyle=p.c;x.beginPath();x.arc(p.x,p.y+34,p.r,0,7);x.fill()});x.globalAlpha=1;
+ floats.forEach(f=>{x.globalAlpha=Math.max(0,f.life);x.fillStyle=f.c;x.font='bold 15px system-ui';x.textAlign='center';x.fillText(f.s,f.x,f.y+20)});x.globalAlpha=1;
+ x.restore();
+ // HUD
+ x.fillStyle='rgba(18,12,32,.92)';x.fillRect(0,0,W,34);
+ x.fillStyle='#fff7ea';x.font='bold 15px system-ui';x.textAlign='left';
+ x.fillText('第 '+floor+' 层   等级 '+P.lv+'   金币 '+gold+'   击败 '+kills,16,22);
+ x.fillStyle='#3a2a55';rr(430,9,210,15,7);x.fill();x.fillStyle='#ff6b9d';rr(430,9,210*Math.max(0,P.hp/P.maxhp),15,7);x.fill();
+ x.fillStyle='#fff';x.font='12px system-ui';x.fillText('生命 '+Math.ceil(P.hp)+' / '+P.maxhp,492,21);
+ x.fillStyle='#3a2a55';rr(655,9,110,15,7);x.fill();x.fillStyle='#74c0fc';rr(655,9,110*P.mp/50,15,7);x.fill();
+ // inventory
+ x.fillStyle='rgba(18,12,32,.88)';rr(14,H-74,330,60,12);x.fill();x.strokeStyle='#6b528f';x.stroke();
+ x.fillStyle='#ffb7d5';x.font='bold 13px system-ui';x.fillText('背包',28,H-50);
+ x.fillStyle='#fff7ea';x.font='14px system-ui';
+ x.fillText('🧪 药水 × '+P.pot+'（Q）    🌿 药草 × '+P.herb+'    🪙 '+gold,28,H-27);
+ // minimap
+ const mx=W-196,my=H-118;x.fillStyle='rgba(18,12,32,.88)';rr(mx-10,my-26,186,112,12);x.fill();x.strokeStyle='#6b528f';x.stroke();
+ x.fillStyle='#ffb7d5';x.font='bold 12px system-ui';x.fillText('小地图',mx,my-10);
+ for(let j=0;j<14;j++)for(let i=0;i<24;i++){if(!seen.has(i+','+j))continue;x.fillStyle=grid[j][i]?'#4a3566':'#9d86c4';x.fillRect(mx+i*7,my+j*5.4,6,4.6)}
+ if(stairs){x.fillStyle='#ffd166';x.fillRect(mx+stairs.x/T*7-2,my+(stairs.y/T)*5.4-2,6,6)}
+ x.fillStyle='#ff5d8f';x.beginPath();x.arc(mx+P.x/T*7,my+P.y/T*5.4,4,0,7);x.fill();
+ if(msgT>0){x.fillStyle='rgba(18,12,32,.85)';const w=x.measureText(msg).width+90;rr(W/2-w/2,46,w,34,17);x.fill();
+  x.fillStyle='#ffe8a3';x.font='bold 15px system-ui';x.textAlign='center';x.fillText(msg,W/2,68)}
+ if(over){x.fillStyle='rgba(10,6,20,.72)';x.fillRect(0,0,W,H);x.fillStyle='#ffb7d5';x.font='bold 42px system-ui';x.textAlign='center';
+  x.fillText('探险结束',W/2,H/2-20);x.fillStyle='#fff';x.font='18px system-ui';
+  x.fillText('到达第 '+floor+' 层 · 击败 '+kills+' 只守卫 · 金币 '+gold,W/2,H/2+22);}}
+function loop(t){const dt=Math.min(.033,(t-last)/1000||0);last=t;update(dt);draw();requestAnimationFrame(loop)}
+addEventListener('keydown',e=>{const k=e.key.toLowerCase();keys[k]=true;
+ if([' ','arrowup','arrowdown','arrowleft','arrowright'].includes(k))e.preventDefault();
+ if(k===' '||k==='j')attack();if(k==='m')muted=!muted;
+ if(k==='q'&&P.pot>0&&P.hp<P.maxhp){P.pot--;P.hp=Math.min(P.maxhp,P.hp+42);float(P.x,P.y-24,'+42','#8ce99a');beep(740,.12)}});
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+cv.addEventListener('pointerdown',e=>{const r=cv.getBoundingClientRect();mouse.x=(e.clientX-r.left)*W/r.width;P.face=mouse.x>P.x?1:-1;attack()});
+document.getElementById('restart').onclick=()=>{floor=1;gold=0;kills=0;over=false;Object.assign(P,{hp:100,maxhp:100,lv:1,xp:0,pot:3,herb:0});gen()};
+gen();
+const shot=QS.get('shot');
+if(shot==='boss'){floor=3;gen();const b=monsters.find(m=>m.boss);if(b){P.x=b.x-120;P.y=b.y+40;}P.lv=4;P.hp=86;P.maxhp=142;gold=128;kills=17;P.herb=5;P.pot=2;say('第 3 层 · 药房守卫长出现了');}
+if(shot==='loot'){floor=2;gen();const r=rooms[3]||rooms[1];P.x=(r.x+2)*44;P.y=(r.y+2)*44;P.lv=2;gold=64;kills=6;P.herb=3;say('第 2 层 · 收集药草和宝石');}
+if(shot==='play'){const r=rooms[2]||rooms[1];P.x=(r.x+2)*44;P.y=(r.y+2)*44;P.atk=.12;gold=37;kills=3;say('挥剑击败守卫，踩楼梯向下');}
+for(let j=0;j<14;j++)for(let i=0;i<24;i++)seen.add(i+','+j);
+requestAnimationFrame(loop);
+</script></body></html>
